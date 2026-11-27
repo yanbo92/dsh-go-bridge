@@ -90,6 +90,19 @@ C:\Users\<你>\.dsh\plugins-data\dsh-go-bridge\token.txt
 
 桌面 DSH 重启时插件会跟着重启，自动读取新的桌面端口和 token；桥自己的 token 不变，dsh-go 那边不用改。
 
+## 健康与就绪检查
+
+```bash
+curl -i http://127.0.0.1:8790/healthz
+curl -i http://127.0.0.1:8790/readyz
+```
+
+- `/healthz`：只检查 Bridge 自身是否存活，保持原有 200 响应。
+- `/readyz`：通过独立登录获取 Desktop Cookie，再验证带 Cookie 的根路径 HTTP GET 能否完整返回 2xx。成功返回 200，失败返回 503；响应仅包含 `ok`、`bridge`、`upstream`、`auth` 状态，不含凭据。
+- 默认总超时 3000 毫秒（覆盖登录和 HTTP 请求），可通过 `readinessTimeoutMs` 配置。并发探测合并为一次，不替换正常代理缓存的 Cookie。建议定期探测间隔至少 30 秒，避免频繁登录。
+- 401/403、缺少登录 Cookie 或认证后根路径重定向，视为未就绪；连接失败、超时或其他非成功响应视为上游不可用。`auth: unknown` 表示尚无法确认认证状态。
+- 就绪检查不建立 WebSocket、不执行 Agent 任务，不等同于端到端会话可用性测试。
+
 ## 安全
 
 - 桥只监听 127.0.0.1，必须经 SSH 隧道访问；不要把 8790 暴露到公网。

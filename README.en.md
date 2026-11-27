@@ -83,6 +83,19 @@ No start command is needed. Do not let dsh-go start "dsh web" for this host.
 
 When the desktop DSH restarts, the plugin restarts with it, picks up the new desktop port/token, and keeps the same bridge token. dsh-go does not need to be reconfigured.
 
+## Liveness and readiness
+
+```bash
+curl -i http://127.0.0.1:8790/healthz
+curl -i http://127.0.0.1:8790/readyz
+```
+
+- `/healthz` checks bridge liveness only and retains its existing 200 response.
+- `/readyz` obtains a separate desktop authentication cookie and verifies that an authenticated HTTP GET of `/` completes with a 2xx status. It returns 200 on success or 503 on failure, with only `ok`, `bridge`, `upstream`, and `auth` status fields, never credentials.
+- The total deadline is 3000 ms by default, covering login and the HTTP request. Configure `readinessTimeoutMs` to change it. Concurrent probes share one check without replacing the proxy's cached cookie. Use a polling interval of at least 30 seconds to avoid frequent logins.
+- Authentication rejection, a missing login cookie, or an authenticated root redirect marks the probe unready; connection failures, timeouts, and other unsuccessful responses indicate unavailable upstream. `auth: unknown` means authentication could not yet be verified.
+- This check does not establish WebSocket connections or run agent tasks; it is not an end-to-end session test.
+
 ## Security
 
 - The bridge only listens on "127.0.0.1" and must be reached through an SSH tunnel. Do not expose port 8790 to the public internet.
