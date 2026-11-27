@@ -105,6 +105,9 @@ test('P1: close() 必须断开已经升级的客户端和上游 Socket', async t
   let upstreamSocket
   const f = await fixture(t, { upgrade(req, socket) {
     upstreamSocket = socket
+    // 模拟上游持续读取 WebSocket，才能收到对端 FIN。
+    socket.on('end', () => socket.destroy())
+    socket.resume()
     socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n')
   } })
   const { socket, response } = await connectUpgrade(t, f)
