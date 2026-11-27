@@ -51,5 +51,8 @@
     "dsh-go",
     "ssh",
     "bridge"
-  ]
+  ],
+  "scripts": {
+    "test": "node --test"
+  }
 }
