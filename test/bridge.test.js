@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { startGoBridge } from '../lib/bridge.js'
 
 // 每个用例独立启动模拟 Desktop 和真实 Bridge，不依赖本机 DSH。
-async function fixture(t, { handle, upgrade, loginStatus = 303, bridgeOptions = {} } = {}) {
+async function fixture(t, { handle, upgrade, loginStatus = 303, loginHandle, bridgeOptions = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-bridge-test-'))
   const sockets = new Set()
   let logins = 0
@@ -17,6 +17,7 @@ async function fixture(t, { handle, upgrade, loginStatus = 303, bridgeOptions = 
   const upstream = http.createServer((req, res) => {
     if (req.url === '/login') {
       logins++
+      if (loginHandle) return loginHandle(req, res, logins)
       res.writeHead(loginStatus, { 'set-cookie': `dsh-auth-test=auth-${logins}; Path=/` })
       res.end()
       return
@@ -53,7 +54,7 @@ async function fixture(t, { handle, upgrade, loginStatus = 303, bridgeOptions = 
   assert.equal(login.status, 303)
   const cookie = login.headers.get('set-cookie').split(';')[0]
   await login.arrayBuffer()
-  return { bridge, cookie, port, get logins() { return logins } }
+  return { bridge, cookie, port, upstream, get logins() { return logins } }
 }
 
 // 使用真实 HTTP 请求验证升级响应，不依赖额外的 WebSocket 库。
@@ -279,4 +280,69 @@ test('WebSocket 握手成功后不因握手计时器而断线', async t => {
   assert.match(response, /^HTTP\/1\.1 101 /)
   await new Promise(r => setTimeout(r, 350))
   assert.equal(socket.destroyed, false)
+})
+
+// 就绪检查不依赖手机登录，也不暴露上游凭据。
+async function readiness(f) {
+  const res = await fetch(`${f.bridge.url}readyz`, { signal: AbortSignal.timeout(2000) })
+  return { status: res.status, body: await res.json(), cache: res.headers.get('cache-control') }
+}
+
+test('readyz: 登录并验证认证后的上游 HTTP 服务', async t => {
+  let probes = 0
+  const f = await fixture(t, { handle(req, res) {
+    probes++
+    assert.equal(req.url, '/')
+    assert.equal(req.headers.cookie, 'dsh-auth-test=auth-1')
+    res.end('desktop')
+  } })
+  assert.deepEqual(await readiness(f), { status: 200, body: { ok: true, bridge: 'healthy', upstream: 'healthy', auth: 'healthy' }, cache: 'no-store' })
+  assert.equal(probes, 1)
+  assert.equal(f.logins, 1)
+})
+
+for (const [name, options, expected] of [
+  ['认证拒绝', { loginStatus: 401 }, { upstream: 'healthy', auth: 'unhealthy' }],
+  ['登录未返回 Cookie', { loginHandle(req, res) { res.writeHead(303); res.end() } }, { upstream: 'healthy', auth: 'unhealthy' }],
+  ['登录服务 503', { loginStatus: 503 }, { upstream: 'unavailable', auth: 'unknown' }],
+  ['已认证请求仍被拒绝', { handle(req, res) { res.writeHead(403); res.end() } }, { upstream: 'healthy', auth: 'unhealthy' }],
+  ['认证后上游 500', { handle(req, res) { res.writeHead(500); res.end() } }, { upstream: 'unavailable', auth: 'healthy' }],
+  ['上游根路径重定向', { handle(req, res) { res.writeHead(303, { location: '/login' }); res.end() } }, { upstream: 'healthy', auth: 'unhealthy' }],
+]) {
+  test(`readyz: ${name} 返回 503，healthz 仍为 200`, async t => {
+    const f = await fixture(t, options)
+    assert.deepEqual(await readiness(f), { status: 503, body: { ok: false, bridge: 'healthy', ...expected }, cache: 'no-store' })
+    const live = await fetch(`${f.bridge.url}healthz`)
+    assert.equal(live.status, 200)
+    assert.deepEqual(await live.json(), { ok: true, app: 'dsh-go-bridge' })
+  })
+}
+
+for (const phase of ['login', 'root']) {
+  test(`readyz: ${phase} 无响应时限时返回并释放上游连接`, async t => {
+    let closed = false
+    const stall = (req, res) => { res.on('close', () => { closed = true }) }
+    const f = await fixture(t, { bridgeOptions: { readinessTimeoutMs: 150 }, ...(phase === 'login' ? { loginHandle: stall } : { handle: stall }) })
+    const result = await readiness(f)
+    assert.equal(result.status, 503)
+    assert.equal(result.body.upstream, 'unavailable')
+    assert.equal(result.body.auth, phase === 'login' ? 'unknown' : 'healthy')
+    for (let i = 0; i < 20 && !closed; i++) await new Promise(r => setTimeout(r, 20))
+    assert.equal(closed, true)
+  })
+}
+
+test('readyz: 上游恢复后无需重启 Bridge 即可重新就绪', async t => {
+  let healthy = false
+  const f = await fixture(t, { handle(req, res) { res.writeHead(healthy ? 200 : 503); res.end() } })
+  assert.equal((await readiness(f)).status, 503)
+  healthy = true
+  assert.equal((await readiness(f)).status, 200)
+})
+
+test('readyz: 并发探测共用一次上游检查', async t => {
+  const f = await fixture(t, { handle(req, res) { setTimeout(() => res.end('ok'), 100) } })
+  const results = await Promise.all(Array.from({ length: 5 }, () => readiness(f)))
+  assert.ok(results.every(r => r.status === 200))
+  assert.equal(f.logins, 1)
 })
