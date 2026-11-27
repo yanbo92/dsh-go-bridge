@@ -85,7 +85,8 @@ C:\Users\<你>\.dsh\plugins-data\dsh-go-bridge\token.txt
 2. 用当前桌面 Web 的 connection.authenticatedUrl 登录取 dsh-auth-* cookie。
 3. 把 HTTP 请求和 /api/remote.mux 的 WebSocket 转发到桌面 Web。
 4. 重写 Host、Origin、Referer 为桌面 Web 的地址，避免桌面端的 browser-trust / Host fence 拒绝。
-5. 上游返回 401/403 时刷新桌面 cookie 重试一次。
+5. 上游返回 401/403 时作废旧 cookie。GET/HEAD 和尚未成功升级的 WebSocket 最多自动重试一次；POST 等写操作不自动重发，避免重复执行。
+6. HTTP 默认空闲超时 30 秒；WebSocket 默认握手超时 15 秒（成功升级后不限制连接时长）。可以在插件配置中设置 httpTimeoutMs、wsHandshakeTimeoutMs（单位毫秒）。
 
 桌面 DSH 重启时插件会跟着重启，自动读取新的桌面端口和 token；桥自己的 token 不变，dsh-go 那边不用改。
 

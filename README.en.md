@@ -78,7 +78,8 @@ No start command is needed. Do not let dsh-go start "dsh web" for this host.
 2. Uses the current desktop Web "connection.authenticatedUrl" to get a fresh desktop "dsh-auth-*" cookie.
 3. Proxies HTTP requests and the "/api/remote.mux" WebSocket to the desktop Web.
 4. Rewrites "Host", "Origin", and "Referer" to the desktop Web's address.
-5. Refreshes the desktop cookie and retries once on upstream 401/403.
+5. Invalidates the old cookie on upstream 401/403. GET/HEAD and WebSocket handshakes can retry once; POST and other write operations are not replayed automatically.
+6. HTTP requests have a 30-second idle timeout and WebSocket handshakes have a 15-second deadline by default. Established WebSockets are not subject to the handshake deadline. Configure httpTimeoutMs and wsHandshakeTimeoutMs in milliseconds to override these defaults.
 
 When the desktop DSH restarts, the plugin restarts with it, picks up the new desktop port/token, and keeps the same bridge token. dsh-go does not need to be reconfigured.
 
