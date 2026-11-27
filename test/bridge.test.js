@@ -346,3 +346,50 @@ test('readyz: 并发探测共用一次上游检查', async t => {
   assert.ok(results.every(r => r.status === 200))
   assert.equal(f.logins, 1)
 })
+
+test('readyz: 上游停止监听时返回 503', async t => {
+  const f = await fixture(t)
+  await new Promise(resolve => f.upstream.close(resolve))
+  assert.deepEqual((await readiness(f)).body, { ok: false, bridge: 'healthy', upstream: 'unavailable', auth: 'unknown' })
+})
+
+test('readyz: 上游仅返回响应头和部分正文时不能误报健康', async t => {
+  const f = await fixture(t, { bridgeOptions: { readinessTimeoutMs: 150 }, handle(req, res) { res.writeHead(200); res.write('partial') } })
+  assert.equal((await readiness(f)).status, 503)
+})
+
+test('readyz: 不替换正常代理正在使用的认证 Cookie', async t => {
+  const cookies = []
+  const f = await fixture(t, { handle(req, res) { cookies.push(req.headers.cookie); res.end('ok') } })
+  const proxy = async () => {
+    const r = await fetch(`${f.bridge.url}rpc`, { headers: { cookie: f.cookie } })
+    assert.equal(r.status, 200)
+    await r.text()
+  }
+  await proxy()
+  assert.equal((await readiness(f)).status, 200)
+  await proxy()
+  assert.deepEqual(cookies, ['dsh-auth-test=auth-1', 'dsh-auth-test=auth-2', 'dsh-auth-test=auth-1'])
+})
+
+test('readyz: 插件关闭时立即取消尚未完成的探测', async t => {
+  let started, closed
+  const start = new Promise(resolve => { started = resolve })
+  const end = new Promise(resolve => { closed = resolve })
+  const f = await fixture(t, { loginHandle(req, res) { res.on('close', closed); started() } })
+  const pending = readiness(f).catch(error => error)
+  await start
+  f.bridge.close()
+  const timer = AbortSignal.timeout(1000)
+  await Promise.race([end, new Promise((_, reject) => timer.addEventListener('abort', () => reject(new Error('探测未取消')), { once: true }))])
+  assert.ok(await pending instanceof Error)
+})
+
+test('readyz: 非 GET 请求返回 405 且不启动上游认证', async t => {
+  const f = await fixture(t)
+  const response = await fetch(`${f.bridge.url}readyz`, { method: 'POST' })
+  assert.equal(response.status, 405)
+  assert.equal(response.headers.get('allow'), 'GET')
+  await response.text()
+  assert.equal(f.logins, 0)
+})
