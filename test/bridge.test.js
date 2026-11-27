@@ -124,3 +124,45 @@ test('P1: WebSocket 上游认证 503 应返回 502 且无未捕获异常', async
   assert.equal(health.status, 200)
   await health.arrayBuffer()
 })
+
+test('POST 403 不应自动重复提交非幂等操作', async t => {
+  let calls = 0
+  const f = await fixture(t, { handle(req, res) {
+    req.resume()
+    req.on('end', () => { calls++; res.writeHead(403); res.end('forbidden') })
+  } })
+  const response = await fetch(`${f.bridge.url}rpc`, { method: 'POST', headers: { cookie: f.cookie }, body: 'payload', signal: AbortSignal.timeout(2000) })
+  assert.equal(response.status, 403)
+  assert.equal(await response.text(), 'forbidden')
+  assert.equal(calls, 1)
+})
+
+test('超过重试缓存上限的 POST 仍正常转发，但不自动重放', async t => {
+  const lengths = []
+  const f = await fixture(t, { handle(req, res) {
+    let length = 0
+    req.on('data', chunk => { length += chunk.length })
+    req.on('end', () => { lengths.push(length); res.writeHead(401); res.end('expired') })
+  } })
+  const body = Buffer.alloc(1024 * 1024 + 1, 97)
+  const response = await fetch(`${f.bridge.url}rpc`, { method: 'POST', headers: { cookie: f.cookie }, body, signal: AbortSignal.timeout(2000) })
+  assert.equal(response.status, 401)
+  assert.equal(await response.text(), 'expired')
+  assert.deepEqual(lengths, [body.length])
+})
+
+test('GET 403 仍可刷新 Cookie 并重试一次', async t => {
+  const cookies = []
+  const f = await fixture(t, { handle(req, res) {
+    req.resume()
+    req.on('end', () => {
+      cookies.push(req.headers.cookie)
+      res.writeHead(cookies.length === 1 ? 403 : 200)
+      res.end('ok')
+    })
+  } })
+  const response = await fetch(`${f.bridge.url}rpc`, { headers: { cookie: f.cookie }, signal: AbortSignal.timeout(2000) })
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'ok')
+  assert.deepEqual(cookies, ['dsh-auth-test=auth-1', 'dsh-auth-test=auth-2'])
+})
