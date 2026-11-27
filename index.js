@@ -92,6 +92,8 @@ export function apply(ctx, config = {}) {
           port,
           tokenFile,
           infoFile,
+          httpTimeoutMs: config.httpTimeoutMs,
+          wsHandshakeTimeoutMs: config.wsHandshakeTimeoutMs,
         })
         if (disposed) {
           bridge.close()

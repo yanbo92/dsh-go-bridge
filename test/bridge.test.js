@@ -150,7 +150,7 @@ test('POST 403 不应自动重复提交非幂等操作', async t => {
   assert.equal(calls, 1)
 })
 
-test('超过重试缓存上限的 POST 仍正常转发，但不自动重放', async t => {
+test('大请求 POST 仍完整流式转发，但不自动重放', async t => {
   const lengths = []
   const f = await fixture(t, { handle(req, res) {
     let length = 0
